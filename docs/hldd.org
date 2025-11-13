@@ -1,0 +1,57 @@
+#+CAPTION: High level diagram
+#+LABEL: fig:high-level-architecture-diagram
+#+ATTR_LATEX: :placement [th]
+#+begin_src plantuml :file architecture_diagram.png
+[Client]
+
+package "API" {
+  package "/get-user" {
+  [user]
+  }
+  package "/post-cex-order" {
+    [cex-order]
+  }
+}
+
+package "Universal" {
+  package "/post-quote" {
+    [quote]
+  }
+  package "/post-order" {
+    [order-request]
+  }
+}
+
+database "Message channel" {
+  [order-events]
+}
+
+database "Circuit Breaker" {
+  [recoverable-errors]
+}
+
+database "cex-state" {
+  [RDB]
+ }
+
+package "async handlers" {
+  [handler]
+}
+
+Client <...> "user"
+"user" <.. "RDB"
+Client ...> "cex-order"
+
+"cex-order" <.right.> "quote" 
+"cex-order" <.right.> "order-request"
+"cex-order" ..> "order-events" 
+
+[handler] <.. "order-events"
+[handler] <..> "RDB"
+
+"cex-order" <...> "recoverable-errors"
+"handler" <...> "recoverable-errors"
+#+end_src
+
+#+RESULTS: fig:high-level-architecture-diagram
+[[file:architecture_diagram.png]]

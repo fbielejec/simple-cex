@@ -1,0 +1,6 @@
+target/
+logs/
+universal-sdk/
+node_modules/
+*.json
+*.sql

@@ -1,0 +1,30 @@
+[package]
+name = "simple_cex"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.100"
+ethabi = "18.0.0"
+ethers = { version = "2.0.14", features = ["abigen", "rustls", "ws", "ethers-solc"] }
+ethers-contract-derive = "2.0.14"
+futures = "0.3.28"
+hex = "0.4.3"
+lazy_static = "1.5.0"
+reqwest = { version = "0.11", features = ["json", "gzip", "brotli", "rustls-tls"] }
+rusqlite = { version = "0.34.0", features = ["bundled"] }
+rustc-hex = "2.1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "1.0.48"
+tokio = { version = "1.36", features = ["rt", "rt-multi-thread", "macros", "test-util", "sync", "time"] }
+tracing = { version = "0.1", features = ["attributes"] }
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["fmt", "json", "env-filter"] }
+url = "2.5.7"
+uuid = { version = "1.18.1", features = ["v4", "serde"] }
+warp = { version = "0.4.2", features = ["server"] }
+
+[features]
+default = ["dev"]
+dev = []
