@@ -7,4 +7,4 @@
 
 # Components overview
 
-![alt text](https://github.com/fbielejec/simple-cex/blob/main/architecture_diagram.png "Architecture")
+![alt text](https://github.com/fbielejec/simple-cex/blob/main/docs/architecture_diagram.png "Architecture")
