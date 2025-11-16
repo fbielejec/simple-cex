@@ -14,7 +14,7 @@ run-nodev:
 
 .PHONY: build
 build: # Run process (uses default dev compilation flag)
-build: 
+build:
 	docker build -t fbielejec/simplecex -f Dockerfile .
 
 .PHONY: run-docker
@@ -46,3 +46,13 @@ buy-sol:
 get-user: # get a user from the DB
 get-user:
 	./scripts/get_user.sh
+
+.PHONY: build-prometheus
+build-prometheus: # build prometheus docker image
+build-prometheus:
+	cd prometheus && docker build -t simplecex/prometheus .
+
+.PHONY: run-prometheus
+run-prometheus: # run prometheus
+run-prometheus: build-prometheus
+	docker run -p 9090:9090 --network=host simplecex/prometheus

@@ -1,6 +1,8 @@
 use std::{convert::Infallible, path::PathBuf, str::FromStr};
 
 use ethers::types::transaction::eip712::Eip712;
+use lazy_static::lazy_static;
+use prometheus::{Encoder, IntCounter, Registry};
 use reqwest::Client;
 #[cfg(not(feature = "dev"))]
 use reqwest::Url;
@@ -19,6 +21,14 @@ use crate::{
     signature::sign_message,
     tx_handler::CexOrderEvent,
 };
+
+lazy_static! {
+    static ref REGISTRY: Registry = Registry::new();
+
+    // basic counter of requests
+    pub static ref POST_ORDER_REQUEST_COUNTER: IntCounter =
+        IntCounter::new("incoming_requests", "Incoming Requests").expect("metric can be created");
+}
 
 #[derive(Serialize)]
 struct ErrorMessage {
@@ -283,7 +293,6 @@ impl UniversalAPI {
 
         let status = response.status();
         if !status.is_success() {
-            // let err_text = &response.text().await.unwrap();
             let why = response
                 .text()
                 .await
@@ -296,6 +305,13 @@ impl UniversalAPI {
     }
 }
 
+fn register_metrics() {
+    // Register metrics
+    REGISTRY
+        .register(Box::new(POST_ORDER_REQUEST_COUNTER.clone()))
+        .unwrap();
+}
+
 pub struct Server;
 
 impl Server {
@@ -306,12 +322,18 @@ impl Server {
     ) -> Result<CircuitBreakerEvent, ServerError> {
         info!("Starting server");
 
+        register_metrics();
+
         let shutdown_signal = async move {
             let _ = circuit_breaker_receiver.recv().await;
             warn!("Server received a shutdown signal");
         };
 
-        let routes = post_order(cex_order_sender, circuit_breaker_sender).or(get_user());
+        let metrics_route = warp::path!("metrics").and_then(metrics_handler);
+
+        let routes = post_order(cex_order_sender, circuit_breaker_sender)
+            .or(get_user())
+            .or(metrics_route);
 
         warp::serve(routes)
             .bind(([127, 0, 0, 1], 3030))
@@ -322,6 +344,40 @@ impl Server {
 
         Ok(CircuitBreakerEvent::ApiExit)
     }
+}
+
+#[instrument]
+async fn metrics_handler() -> Result<impl warp::Reply, warp::Rejection> {
+    let encoder = prometheus::TextEncoder::new();
+
+    let mut buffer = Vec::new();
+    if let Err(e) = encoder.encode(&REGISTRY.gather(), &mut buffer) {
+        eprintln!("could not encode custom metrics: {}", e);
+    };
+    let mut res = match String::from_utf8(buffer.clone()) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("custom metrics could not be from_utf8'd: {}", e);
+            String::default()
+        }
+    };
+    buffer.clear();
+
+    let mut buffer = Vec::new();
+    if let Err(e) = encoder.encode(&prometheus::gather(), &mut buffer) {
+        eprintln!("could not encode prometheus metrics: {}", e);
+    };
+    let res_custom = match String::from_utf8(buffer.clone()) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("prometheus metrics could not be from_utf8'd: {}", e);
+            String::default()
+        }
+    };
+    buffer.clear();
+
+    res.push_str(&res_custom);
+    Ok(res)
 }
 
 /// GET /users/:id
@@ -352,7 +408,7 @@ fn get_user() -> impl Filter<Extract = impl warp::Reply, Error = warp::Rejection
                 },
 
                 Err(why) => {
-                    error!(message = "Cannot create database connection", 
+                    error!(message = "Cannot create database connection",
                            error = ?why);
                     let code = StatusCode::INTERNAL_SERVER_ERROR;
                     Ok(warp::reply::with_status(
@@ -373,9 +429,11 @@ fn get_user() -> impl Filter<Extract = impl warp::Reply, Error = warp::Rejection
 /// NOTE: there is no authorization other then checking if the user exists in the db
 #[instrument(skip_all)]
 fn post_order(
+    // metrics: MetricsContext,
     cex_order_sender: mpsc::Sender<CexOrderEvent>,
     circuit_breaker_sender: broadcast::Sender<CircuitBreakerEvent>,
 ) -> impl Filter<Extract = impl warp::Reply, Error = warp::Rejection> + Clone {
+    // POST_ORDER_REQUEST_COUNTER.inc();
     warp::path("order")
         .and(warp::post())
         .and(warp::body::json())
@@ -393,6 +451,7 @@ pub async fn do_post_order(
     signing_key: String,
 ) -> Result<impl warp::Reply, Infallible> {
     info!(message = "received POST order", ?order);
+    POST_ORDER_REQUEST_COUNTER.inc();
 
     let error_response = |why: Box<dyn std::error::Error>| {
         let code = StatusCode::INTERNAL_SERVER_ERROR;
