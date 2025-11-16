@@ -13,6 +13,4 @@ WORKDIR /app
 
 COPY --from=builder /app/target/release/simple_cex /usr/local/bin/app
 
-EXPOSE 3030
-
 ENTRYPOINT ["/usr/local/bin/app"]
