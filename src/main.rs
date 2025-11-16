@@ -9,13 +9,13 @@ use api::{Server, ServerError};
 use config::DB_PATH;
 use db::User;
 use futures::TryFutureExt;
-use log::{error, info, warn};
 use thiserror::Error;
 use tokio::{
     sync::{broadcast, mpsc},
     task::{JoinError, JoinSet},
     time::sleep,
 };
+use tracing::{error, info, warn};
 use tx_handler::{CexOrderEvent, CexOrderHandler, TxHandlerError};
 
 mod api;
@@ -23,6 +23,7 @@ mod config;
 mod db;
 mod dutch_order;
 mod signature;
+mod telemetry;
 mod tx_handler;
 
 /// minimum amount of time we should run healthy to reset the backoff duration to the default value
@@ -111,7 +112,7 @@ async fn run(
 
 #[tokio::main]
 async fn main() -> Result<(), SimpleCexError> {
-    env_logger::init();
+    let _guard = telemetry::init();
 
     info!("CEX is booting...");
 
@@ -163,12 +164,16 @@ async fn main() -> Result<(), SimpleCexError> {
 
             // something went horribly wrong
             Err(why) => {
-                error!("One of the core components exited with an error {why:?}. This is fatal");
+                error!(
+                    message = "One of the core components exited with an error. This is fatal",
+                    ?why
+                );
                 std::process::exit(1);
             }
         }
     }
 
     error!("Should have never gotten here!");
+    drop(_guard);
     std::process::exit(1);
 }

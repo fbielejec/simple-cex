@@ -1,13 +1,13 @@
 use std::{convert::Infallible, path::PathBuf, str::FromStr};
 
 use ethers::types::transaction::eip712::Eip712;
-use log::info;
 use reqwest::Client;
 #[cfg(not(feature = "dev"))]
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{broadcast, mpsc};
+use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
 use warp::{Filter, http::StatusCode, reply::Json};
 
@@ -182,7 +182,9 @@ impl UniversalAPI {
     ///
     /// https://docs.universal.xyz/docs/developers/integrate-the-universal-api#requesting-a-quote
     #[cfg(not(feature = "dev"))]
+    #[instrument(skip_all)]
     pub async fn get_quote(&self, body: &QuoteRequest) -> Result<QuoteResponse, UniversalAPIError> {
+        info!(quote_request = ?body);
         let url = Url::parse(&format!("{}/quote", self.base_url))
             .map_err(|why| UniversalAPIError::Reason(why.to_string()))?;
         let response = self
@@ -214,7 +216,9 @@ impl UniversalAPI {
     ///
     /// https://docs.universal.xyz/docs/developers/integrate-the-universal-api#requesting-a-quote
     #[cfg(feature = "dev")]
+    #[instrument(skip_all)]
     pub async fn get_quote(&self, body: &QuoteRequest) -> Result<QuoteResponse, UniversalAPIError> {
+        info!(quote_request = ?body);
         Ok(QuoteResponse {
             id: None,
             deadline: "1763038121".to_string(),
@@ -247,10 +251,12 @@ impl UniversalAPI {
     ///
     /// https://docs.universal.xyz/docs/developers/integrate-the-universal-api#submitting-an-order
     #[cfg(feature = "dev")]
+    #[instrument(skip_all)]
     pub async fn post_order(
         &self,
         _body: &OrderRequest,
     ) -> Result<OrderResponse, UniversalAPIError> {
+        info!(order_request = ?_body);
         Ok(OrderResponse {
             order_id: "6effa0d7-53c0-4a88-b3ab-fe597f9bb8b1".to_string(),
             transaction_hash: "0xda8241ae184f4f38cf9b2c382792c54cf03fceedb6864421e93cc94edd345461"
@@ -264,10 +270,13 @@ impl UniversalAPI {
     ///
     /// https://docs.universal.xyz/docs/developers/integrate-the-universal-api#submitting-an-order
     #[cfg(not(feature = "dev"))]
+    #[instrument(skip_all)]
     pub async fn post_order(
         &self,
         body: &OrderRequest,
     ) -> Result<OrderResponse, UniversalAPIError> {
+        info!(order_request = ?body);
+
         let url = Url::parse(&format!("{}/order", self.base_url)).unwrap();
 
         let response = self.http_client.post(url).json(body).send().await.unwrap();
@@ -299,6 +308,7 @@ impl Server {
 
         let shutdown_signal = async move {
             let _ = circuit_breaker_receiver.recv().await;
+            warn!("Server received a shutdown signal");
         };
 
         let routes = post_order(cex_order_sender, circuit_breaker_sender).or(get_user());
@@ -317,6 +327,7 @@ impl Server {
 /// GET /users/:id
 ///
 /// Queries the RDB for the user
+#[instrument]
 fn get_user() -> impl Filter<Extract = impl warp::Reply, Error = warp::Rejection> + Clone {
     warp::path!("user" / Uuid)
         .and(warp::get())
@@ -324,18 +335,25 @@ fn get_user() -> impl Filter<Extract = impl warp::Reply, Error = warp::Rejection
             match db::init(&PathBuf::from_str(DB_PATH).expect("not a valid DB path")) {
                 Ok(db_connection) => match db::query_user(&db_connection, user_id.to_string()) {
                     Ok(user) => {
+                        info!(?user);
                         Ok::<warp::reply::WithStatus<Json>, Infallible>(warp::reply::with_status(
                             warp::reply::json(&user),
                             warp::http::StatusCode::OK,
                         ))
                     }
-                    Err(_) => Ok(warp::reply::with_status(
-                        warp::reply::json(&format!("No user with id {} exists", &user_id)),
-                        warp::http::StatusCode::NO_CONTENT,
-                    )),
+                    Err(why) => {
+                        warn!(message = "User query failed",
+                              error = ?why);
+                        Ok(warp::reply::with_status(
+                            warp::reply::json(&format!("No user with id {} exists", &user_id)),
+                            warp::http::StatusCode::NO_CONTENT,
+                        ))
+                    }
                 },
 
                 Err(why) => {
+                    error!(message = "Cannot create database connection", 
+                           error = ?why);
                     let code = StatusCode::INTERNAL_SERVER_ERROR;
                     Ok(warp::reply::with_status(
                         warp::reply::json(&ErrorMessage {
@@ -353,6 +371,7 @@ fn get_user() -> impl Filter<Extract = impl warp::Reply, Error = warp::Rejection
 /// POST /order
 ///
 /// NOTE: there is no authorization other then checking if the user exists in the db
+#[instrument(skip_all)]
 fn post_order(
     cex_order_sender: mpsc::Sender<CexOrderEvent>,
     circuit_breaker_sender: broadcast::Sender<CircuitBreakerEvent>,
@@ -366,13 +385,14 @@ fn post_order(
         .and_then(do_post_order)
 }
 
+#[instrument(skip_all)]
 pub async fn do_post_order(
     order: Order,
     cex_order_sender: mpsc::Sender<CexOrderEvent>,
     _circuit_breaker_sender: broadcast::Sender<CircuitBreakerEvent>,
     signing_key: String,
 ) -> Result<impl warp::Reply, Infallible> {
-    info!("received POST order {order:?}");
+    info!(message = "received POST order", ?order);
 
     let error_response = |why: Box<dyn std::error::Error>| {
         let code = StatusCode::INTERNAL_SERVER_ERROR;
@@ -405,7 +425,7 @@ pub async fn do_post_order(
     match db::init(&PathBuf::from_str(DB_PATH).expect("not a valid DB path")) {
         Ok(connection) => {
             match db::query_user(&connection, user.to_string()) {
-                Ok(user) => info!("User {} authenticated", user.id),
+                Ok(user) => info!(message = "User {} authenticated", user.id),
                 Err(_) => {
                     let code = StatusCode::UNAUTHORIZED;
                     return Ok(warp::reply::with_status(
@@ -434,20 +454,20 @@ pub async fn do_post_order(
         user_address: WALLET_ADDRESS.to_string(),
     };
 
-    info!("Requesting a quote: {quote_request:?}");
+    info!(message = "Requesting a quote", req = ?quote_request);
 
     let api = UniversalAPI::new(None, None);
 
     match api.get_quote(&quote_request).await {
         Ok(quote_response) => {
-            info!("Received quote response {quote_response:?}");
+            info!(message = "Received quote response", ?quote_response);
 
             // Generate EIP712 typed data for signing
             match generate_typed_data(&quote_response) {
                 Ok(typed_data) => {
-                    info!("Generated EIP-712 wrapped DutchOrder for signing {typed_data:?}");
+                    info!(message = "Generated EIP-712 wrapped DutchOrder for signing",
+                          order = ?typed_data);
 
-                    info!("Hashing the EIP-712 wrapped DutchOrder...");
                     match typed_data.encode_eip712() {
                         Ok(hashed_order) => {
                             info!("Hashed DutchOrder : {}", hex::encode(hashed_order));
@@ -462,7 +482,10 @@ pub async fn do_post_order(
                                     // send order
                                     match api.post_order(&order_request).await {
                                         Ok(order_response) => {
-                                            info!("Received order response {order_response:?}");
+                                            info!(
+                                                message = "Received order response",
+                                                ?order_response
+                                            );
 
                                             // TODO: handle errors with grace
 

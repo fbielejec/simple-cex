@@ -6,7 +6,6 @@ use ethers::{
     types::{H160, TransactionReceipt, U256},
 };
 use lazy_static::lazy_static;
-use log::{debug, error, info, warn};
 use thiserror::Error;
 use tokio::{
     select,
@@ -14,6 +13,7 @@ use tokio::{
     task::{self, JoinError},
     time::{Duration, sleep},
 };
+use tracing::{debug, error, info, instrument, warn};
 use uuid::Uuid;
 
 use crate::{
@@ -86,9 +86,11 @@ pub enum TxHandlerError {
 /// Order handling with simple re-org protection
 ///
 /// Once transaction received enough confirmations it is settled
-/// and persisted in the CEx RDB.
+/// and subsequently persisted in the CEX RDB.
+///
 /// NOTE: there should be a limit on trials here if after the re-org in case tx is dropped
 /// Currently the handler would loop indefinitely (it should however not overflow the stack thanks to the recursive call pinning)
+#[instrument(skip_all)]
 async fn handle_order(order: CexOrderEvent) -> Result<(), TxHandlerError> {
     let transaction_hash: H256 = order.transaction_hash.parse()?;
 
@@ -106,7 +108,7 @@ async fn handle_order(order: CexOrderEvent) -> Result<(), TxHandlerError> {
         }
     };
 
-    info!("Received tx receipt: {receipt:?}");
+    info!(message = "Received tx receipt", ?receipt);
 
     let tx_block = receipt
         .block_number
@@ -126,14 +128,17 @@ async fn handle_order(order: CexOrderEvent) -> Result<(), TxHandlerError> {
             })?;
 
             if canonical_block.hash != Some(tx_block_hash) {
-                info!("Block re-org detected, waiting for the tx {transaction_hash} again");
+                warn!("Block re-org detected, waiting for the tx {transaction_hash} again");
                 // wait until this tx is mined again
                 return Box::pin(handle_order(order)).await;
             }
 
-            info!("Tx confirmed with {} confirmations.", BLOCK_CONFIRMATIONS);
+            info!(
+                "Tx {transaction_hash} confirmed with {} confirmations.",
+                BLOCK_CONFIRMATIONS
+            );
             if let Some(transfer_event) = parse_transfer_event(receipt).await {
-                info!("Parsed Transfer event {transfer_event:?}");
+                info!(message = "Decoded Transfer event", event = ?transfer_event);
             }
             settle_order(order).await?;
 
@@ -156,6 +161,7 @@ async fn handle_order(order: CexOrderEvent) -> Result<(), TxHandlerError> {
 /// order is settled using parameters passed from the original Universal API OrderResponse
 /// at this point the transaction should be mined and received enough confirmations to be considered final
 /// no other deep re-org protection exists at this point
+#[instrument(skip_all)]
 async fn settle_order(
     order: CexOrderEvent,
     // transfer_event: TransferEvent,
@@ -173,7 +179,7 @@ async fn settle_order(
     // let TransferEvent { amount, .. } = transfer_event;
     // let transacted_amount: u64 = amount.as_u64();
 
-    info!("Settling the order {:?}", &order);
+    info!(message = "Settling the order", ?order);
 
     let connection = db::init(&PathBuf::from_str(DB_PATH).expect("not a valid DB path"))?;
 
@@ -216,11 +222,11 @@ async fn parse_transfer_event(receipt: TransactionReceipt) -> Option<TransferEve
             if *topic == *TRANSFER_EVENT_SIGNATURE {
                 info!("Event topic matches Transfer event signature");
 
-                // Parse to address (topic[2])
+                // Parse `to` address (topic[2])
                 if let Some(to_topic) = log.topics.get(2) {
                     let to = H160::from_slice(&to_topic.as_bytes()[12..]);
 
-                    // Parse amount (data)
+                    // Parse `amount` (data block)
                     if !log.data.0.is_empty() {
                         let amount = U256::from_big_endian(&log.data.0);
 
@@ -237,6 +243,7 @@ async fn parse_transfer_event(receipt: TransactionReceipt) -> Option<TransferEve
 pub struct CexOrderHandler;
 
 impl CexOrderHandler {
+    #[instrument(skip_all)]
     pub async fn run(
         mut cex_order_receiver: mpsc::Receiver<CexOrderEvent>,
         _circuit_breaker_sender: broadcast::Sender<CircuitBreakerEvent>,
@@ -254,7 +261,7 @@ impl CexOrderHandler {
                 },
 
                 Some(order) = cex_order_receiver.recv() => {
-                    info!("Received a tx {order:?}");
+                    info!(message = "Received CEX order for settlement", ?order);
 
                     // spawn non-blocking task to release the tx handler for more
                     task::spawn(async move {

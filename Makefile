@@ -12,10 +12,19 @@ run-nodev: # Run process without the dev flag (untested)
 run-nodev:
 	RUST_LOG=info cargo run --no-default-features
 
+.PHONY: run-dev
+run-dev: # Run process (uses default dev compilation flag)
+run-dev:
+	RUST_LOG=info cargo run
+
+.PHONY: clean-logs
+clean-logs: # Remove all logs
+clean-logs:
+	-rm ./logs/*.log.*
+
 .PHONY: run
 run: # Run process (uses default dev compilation flag)
-run:
-	RUST_LOG=info cargo run
+run: clean-logs run-dev
 
 .PHONY: sell-sol
 sell-sol: # post an order to sell SOL for USDC
