@@ -6,7 +6,8 @@ use std::{
 };
 
 use api::{Server, ServerError};
-use config::DB_PATH;
+use clap::Parser;
+use config::{Config, DB_PATH};
 use db::User;
 use futures::TryFutureExt;
 use thiserror::Error;
@@ -59,6 +60,7 @@ pub enum CircuitBreakerEvent {
 
 async fn run(
     tasks: &mut JoinSet<Result<CircuitBreakerEvent, SimpleCexError>>,
+    config: Config,
 ) -> Result<(), SimpleCexError> {
     info!("Booting components...");
 
@@ -91,6 +93,7 @@ async fn run(
 
     tasks.spawn(
         Server::run(
+            config,
             cex_order_sender,
             circuit_breaker_sender.clone(),
             circuit_breaker_sender.subscribe(),
@@ -112,13 +115,14 @@ async fn run(
 
 #[tokio::main]
 async fn main() -> Result<(), SimpleCexError> {
+    let config = Config::parse();
     let _guard = telemetry::init();
 
     info!("CEX is booting...");
 
     let mut tasks = JoinSet::new();
 
-    run(&mut tasks).await?;
+    run(&mut tasks, config.clone()).await?;
 
     // wait for all tasks to finish and reboot
     let mut delay = DEFAULT_BACKOFF_DURATION;
@@ -157,7 +161,7 @@ async fn main() -> Result<(), SimpleCexError> {
                     //         warn!("Reboot attempt failure {why:?}");
                     //     }
                     // };
-                    run(&mut tasks).await?;
+                    run(&mut tasks, config.clone()).await?;
                     tick = Instant::now();
                 }
             }

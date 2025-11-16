@@ -14,7 +14,7 @@ use warp::{Filter, http::StatusCode, reply::Json};
 
 use crate::{
     CircuitBreakerEvent,
-    config::{DB_PATH, SIGNING_KEY, WALLET_ADDRESS},
+    config::{Config, DB_PATH},
     db,
     dutch_order::generate_typed_data,
     signature::sign_message,
@@ -301,6 +301,7 @@ pub struct Server;
 
 impl Server {
     pub async fn run(
+        config: Config,
         cex_order_sender: mpsc::Sender<CexOrderEvent>,
         circuit_breaker_sender: broadcast::Sender<CircuitBreakerEvent>,
         mut circuit_breaker_receiver: broadcast::Receiver<CircuitBreakerEvent>,
@@ -316,7 +317,7 @@ impl Server {
 
         let metrics_route = warp::path!("metrics").and_then(metrics_handler);
 
-        let routes = post_order(cex_order_sender, circuit_breaker_sender)
+        let routes = post_order(config, cex_order_sender, circuit_breaker_sender)
             .or(get_user())
             .or(metrics_route);
 
@@ -420,26 +421,28 @@ fn get_user() -> impl Filter<Extract = impl warp::Reply, Error = warp::Rejection
 /// NOTE: there is no authorization other then checking if the user exists in the db
 #[instrument(skip_all)]
 fn post_order(
-    // metrics: MetricsContext,
+    config: Config,
     cex_order_sender: mpsc::Sender<CexOrderEvent>,
     circuit_breaker_sender: broadcast::Sender<CircuitBreakerEvent>,
 ) -> impl Filter<Extract = impl warp::Reply, Error = warp::Rejection> + Clone {
     // POST_ORDER_REQUEST_COUNTER.inc();
     warp::path("order")
+        .and(with_config(config))
         .and(warp::post())
         .and(warp::body::json())
         .and(with_order_sender(cex_order_sender))
         .and(with_circuit_breaker_sender(circuit_breaker_sender))
-        .and(with_signing_key(SIGNING_KEY.to_string()))
+        // .and(with_signing_key(SIGNING_KEY.to_string()))
         .and_then(do_post_order)
 }
 
 #[instrument(skip_all)]
 pub async fn do_post_order(
+    config: Config,
     order: Order,
     cex_order_sender: mpsc::Sender<CexOrderEvent>,
     _circuit_breaker_sender: broadcast::Sender<CircuitBreakerEvent>,
-    signing_key: String,
+    // signing_key: String,
 ) -> Result<impl warp::Reply, Infallible> {
     info!(message = "received POST order", ?order);
     POST_ORDER_REQUEST_COUNTER.inc();
@@ -501,7 +504,7 @@ pub async fn do_post_order(
         token_amount: token_amount.map(|inner| inner.to_string()),
         blockchain: "BASE".to_string(), // on BASE
         slippage_bips: Some(20),
-        user_address: WALLET_ADDRESS.to_string(),
+        user_address: config.wallet_address,
     };
 
     info!(message = "Requesting a quote", req = ?quote_request);
@@ -522,7 +525,7 @@ pub async fn do_post_order(
                         Ok(hashed_order) => {
                             info!("Hashed DutchOrder : {}", hex::encode(hashed_order));
 
-                            match sign_message(&hashed_order, &signing_key) {
+                            match sign_message(&hashed_order, &config.signing_key) {
                                 Ok(signature) => {
                                     let order_request = OrderRequest {
                                         quote: quote_response.clone(),
@@ -593,7 +596,11 @@ pub async fn do_post_order(
     }
 }
 
-// API decorators
+// API middleware
+
+fn with_config(config: Config) -> impl Filter<Extract = (Config,), Error = Infallible> + Clone {
+    warp::any().map(move || config.clone())
+}
 
 fn with_order_sender(
     cex_order_sender: mpsc::Sender<CexOrderEvent>,
@@ -605,8 +612,4 @@ fn with_circuit_breaker_sender(
     circuit_breaker_sender: broadcast::Sender<CircuitBreakerEvent>,
 ) -> impl Filter<Extract = (broadcast::Sender<CircuitBreakerEvent>,), Error = Infallible> + Clone {
     warp::any().map(move || circuit_breaker_sender.clone())
-}
-
-fn with_signing_key(key: String) -> impl Filter<Extract = (String,), Error = Infallible> + Clone {
-    warp::any().map(move || key.clone())
 }
