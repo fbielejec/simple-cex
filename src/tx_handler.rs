@@ -86,7 +86,8 @@ pub enum TxHandlerError {
 /// Order handling with simple re-org protection
 ///
 /// Once transaction received enough confirmations it is settled
-/// and persisted in the CEx RDB.
+/// and subsequently persisted in the CEX RDB.
+///
 /// NOTE: there should be a limit on trials here if after the re-org in case tx is dropped
 /// Currently the handler would loop indefinitely (it should however not overflow the stack thanks to the recursive call pinning)
 #[instrument(skip_all)]
