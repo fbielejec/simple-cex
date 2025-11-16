@@ -1,5 +1,15 @@
+use lazy_static::lazy_static;
+use prometheus::{IntCounter, Registry};
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
+
+lazy_static! {
+    pub static ref REGISTRY: Registry = Registry::new();
+
+    // basic counter of requests
+    pub static ref POST_ORDER_REQUEST_COUNTER: IntCounter =
+        IntCounter::new("incoming_requests", "Incoming Requests").expect("metric can be created");
+}
 
 pub fn init() -> impl Drop {
     // stdout for human consumption
@@ -25,4 +35,11 @@ pub fn init() -> impl Drop {
         .init();
 
     _guard
+}
+
+pub fn register_metrics() {
+    // Register metrics
+    REGISTRY
+        .register(Box::new(POST_ORDER_REQUEST_COUNTER.clone()))
+        .unwrap();
 }

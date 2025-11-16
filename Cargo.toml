@@ -25,6 +25,7 @@ url = "2.5.7"
 uuid = { version = "1.18.1", features = ["v4", "serde"] }
 warp = { version = "0.4.2", features = ["server"] }
 openssl = { version = "0.10", features = ["vendored"], optional = true }
+prometheus = "0.14.0"
 
 [features]
 default = ["dev"]
