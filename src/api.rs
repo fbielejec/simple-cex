@@ -1,8 +1,7 @@
 use std::{convert::Infallible, path::PathBuf, str::FromStr};
 
 use ethers::types::transaction::eip712::Eip712;
-use lazy_static::lazy_static;
-use prometheus::{Encoder, IntCounter, Registry};
+use prometheus::Encoder;
 use reqwest::Client;
 #[cfg(not(feature = "dev"))]
 use reqwest::Url;
@@ -19,16 +18,9 @@ use crate::{
     db,
     dutch_order::generate_typed_data,
     signature::sign_message,
+    telemetry::{POST_ORDER_REQUEST_COUNTER, REGISTRY, register_metrics},
     tx_handler::CexOrderEvent,
 };
-
-lazy_static! {
-    static ref REGISTRY: Registry = Registry::new();
-
-    // basic counter of requests
-    pub static ref POST_ORDER_REQUEST_COUNTER: IntCounter =
-        IntCounter::new("incoming_requests", "Incoming Requests").expect("metric can be created");
-}
 
 #[derive(Serialize)]
 struct ErrorMessage {
@@ -305,13 +297,6 @@ impl UniversalAPI {
     }
 }
 
-fn register_metrics() {
-    // Register metrics
-    REGISTRY
-        .register(Box::new(POST_ORDER_REQUEST_COUNTER.clone()))
-        .unwrap();
-}
-
 pub struct Server;
 
 impl Server {
@@ -351,33 +336,39 @@ async fn metrics_handler() -> Result<impl warp::Reply, warp::Rejection> {
     let encoder = prometheus::TextEncoder::new();
 
     let mut buffer = Vec::new();
-    if let Err(e) = encoder.encode(&REGISTRY.gather(), &mut buffer) {
-        eprintln!("could not encode custom metrics: {}", e);
+    if let Err(why) = encoder.encode(&REGISTRY.gather(), &mut buffer) {
+        warn!(message = "could not encode custom metrics", ?why);
     };
-    let mut res = match String::from_utf8(buffer.clone()) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("custom metrics could not be from_utf8'd: {}", e);
+    let mut response = match String::from_utf8(buffer.clone()) {
+        Ok(value) => value,
+        Err(why) => {
+            warn!(
+                message = "custom metrics could not be decoded from_utf8'd: {}",
+                ?why
+            );
             String::default()
         }
     };
     buffer.clear();
 
     let mut buffer = Vec::new();
-    if let Err(e) = encoder.encode(&prometheus::gather(), &mut buffer) {
-        eprintln!("could not encode prometheus metrics: {}", e);
+    if let Err(why) = encoder.encode(&prometheus::gather(), &mut buffer) {
+        warn!(message = "could not encode prometheus metrics", ?why);
     };
-    let res_custom = match String::from_utf8(buffer.clone()) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("prometheus metrics could not be from_utf8'd: {}", e);
+    let custom_result = match String::from_utf8(buffer.clone()) {
+        Ok(value) => value,
+        Err(why) => {
+            warn!(
+                message = "prometheus metrics could not be decoded from_utf8'd",
+                ?why
+            );
             String::default()
         }
     };
     buffer.clear();
+    response.push_str(&custom_result);
 
-    res.push_str(&res_custom);
-    Ok(res)
+    Ok(response)
 }
 
 /// GET /users/:id
