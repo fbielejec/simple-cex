@@ -12,19 +12,25 @@ run-nodev: # Run process without the dev flag (untested)
 run-nodev:
 	RUST_LOG=info cargo run --no-default-features
 
-.PHONY: run-dev
-run-dev: # Run process (uses default dev compilation flag)
-run-dev:
-	RUST_LOG=info cargo run
+.PHONY: build
+build: # Run process (uses default dev compilation flag)
+build: 
+	docker build -t fbielejec/simplecex -f Dockerfile .
+
+.PHONY: run-docker
+run-docker: # Run process inside a docker ocntainer
+run-docker: build
+	docker-compose -f docker_compose.yml up
 
 .PHONY: clean-logs
 clean-logs: # Remove all logs
 clean-logs:
-	-rm ./logs/*.log.*
+	-rm -rf logs/
 
 .PHONY: run
 run: # Run process (uses default dev compilation flag)
-run: clean-logs run-dev
+run: clean-logs
+	RUST_LOG=info cargo run
 
 .PHONY: sell-sol
 sell-sol: # post an order to sell SOL for USDC
